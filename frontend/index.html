@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Omex Quant v2 — Paper Trading Terminal</title>
+  <meta name="description" content="Omex Quant v2 FastAPI + SQLite paper trading terminal for NFO/BFO indices and MCX commodities with Kotak Neo WebSocket adapter and 5-minute automation." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101620' stroke='%2338bdf8' stroke-width='2'/%3E%3Ctext x='16' y='21' font-family='monospace' font-size='13' font-weight='700' text-anchor='middle' fill='%2338bdf8'%3EOQ%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Top Command Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">OQ</span>
+        <div class="brand-text">
+          <h1>Omex Quant <span class="brand-ver">v2</span></h1>
+          <span class="brand-sub">Paper Terminal</span>
+        </div>
+      </div>
+
+      <div class="segment-clocks" aria-label="Segment market hours">
+        <div class="seg-pill" id="seg-pill-nfo" title="NIFTY, SENSEX, BANKNIFTY, MIDCPNIFTY, INDIA VIX">
+          <span class="status-dot" id="seg-dot-nfo"></span>
+          <span class="seg-name">NFO</span>
+          <span class="seg-hours" id="seg-hours-nfo">09:15–15:30</span>
+          <span class="seg-date" id="seg-date-nfo">--</span>
+        </div>
+        <div class="seg-pill" id="seg-pill-mcx" title="GOLD, GOLDM, SILVER, SILVERM, SILVERMIC, CRUDEOIL">
+          <span class="status-dot" id="seg-dot-mcx"></span>
+          <span class="seg-name">MCX</span>
+          <span class="seg-hours" id="seg-hours-mcx">09:00–23:30</span>
+          <span class="seg-date" id="seg-date-mcx">--</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="pnl-chip" id="header-pnl-chip">
+        <span class="pnl-chip-label">MTM</span>
+        <span class="pnl-chip-value mono" id="header-total-pnl">₹0.00</span>
+      </div>
+
+      <div class="feed-switch" role="group" aria-label="Market data feed mode">
+        <button type="button" class="feed-btn active" id="btn-feed-sim" data-mode="sim">SIM</button>
+        <button type="button" class="feed-btn" id="btn-feed-kotak" data-mode="kotak">KOTAK</button>
+      </div>
+
+      <button type="button" class="hdr-btn" id="btn-open-session-modal">Session Refs</button>
+      <button type="button" class="hdr-btn" id="btn-open-mapping-modal">Lots &amp; Exp</button>
+      <button type="button" class="hdr-btn hdr-btn-muted" id="btn-reset-paper" title="Reset paper orders, positions, and signals">Reset</button>
+
+      <div class="ws-indicator" id="ws-indicator" title="WebSocket stream status">
+        <span class="ws-dot" id="ws-dot"></span>
+        <span id="ws-label" class="mono">WS</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Feed Status Banner (only shown when Kotak WS is selected without credentials) -->
+  <div class="feed-banner hidden" id="feed-banner">
+    <span id="feed-banner-text">Kotak Neo credentials missing. Add keys in .env or switch back to SIM mode.</span>
+    <button type="button" class="banner-btn" id="btn-banner-sim">Switch to SIM</button>
+  </div>
+
+  <!-- Top Ticker Bar: All 11 Underlyings -->
+  <section class="ticker-strip-wrap" aria-label="Market ticker strip">
+    <div class="ticker-group">
+      <div class="ticker-group-label">
+        <span class="group-tag nfo">EQUITY / NFO · BFO</span>
+      </div>
+      <div class="ticker-row" id="ticker-row-nfo"></div>
+    </div>
+    <div class="ticker-divider" aria-hidden="true"></div>
+    <div class="ticker-group">
+      <div class="ticker-group-label">
+        <span class="group-tag mcx">MCX COMMODITIES</span>
+      </div>
+      <div class="ticker-row" id="ticker-row-mcx"></div>
+    </div>
+  </section>
+
+  <!-- Main Workspace: Dual Windows + Single Unified Order Ticket -->
+  <main class="workspace">
+    <!-- Left / Main Window: Option Chain -->
+    <section class="panel panel-chain" aria-labelledby="chain-heading">
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <h2 id="chain-heading">Option Chain</h2>
+          <select id="chain-symbol-select" class="ctrl-select" aria-label="Select underlying for option chain"></select>
+          <select id="chain-expiry-select" class="ctrl-select mono" aria-label="Select option expiry"></select>
+        </div>
+        <div class="chain-metrics mono">
+          <span class="metric">Spot <strong id="chain-spot">--</strong></span>
+          <span class="metric">ATM <strong id="chain-atm">--</strong></span>
+          <span class="metric">PCR <strong id="chain-pcr">--</strong></span>
+          <span class="metric">Lot <strong id="chain-lot">--</strong></span>
+          <span class="metric">DTE <strong id="chain-dte">--</strong>d</span>
+        </div>
+      </div>
+
+      <div class="table-scroll chain-scroll">
+        <table class="fin-table chain-table" id="option-chain-table">
+          <thead>
+            <tr class="chain-superhead">
+              <th colspan="5" class="side-ce">CALLS (CE)</th>
+              <th class="col-strike">STRIKE</th>
+              <th colspan="5" class="side-pe">PUTS (PE)</th>
+            </tr>
+            <tr>
+              <th class="num">OI</th>
+              <th class="num">Chg OI</th>
+              <th class="num">IV%</th>
+              <th class="num">Chg%</th>
+              <th class="num">LTP / Trade</th>
+              <th class="col-strike">Price</th>
+              <th class="num">LTP / Trade</th>
+              <th class="num">Chg%</th>
+              <th class="num">IV%</th>
+              <th class="num">Chg OI</th>
+              <th class="num">OI</th>
+            </tr>
+          </thead>
+          <tbody id="option-chain-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Middle Window: Futures / Commodity Switcher -->
+    <section class="panel panel-futures" aria-labelledby="futures-heading">
+      <div class="panel-header panel-header-compact">
+        <div class="panel-title-wrap">
+          <h2 id="futures-heading">Futures / MCX</h2>
+          <select id="fut-symbol-select" class="ctrl-select ctrl-select-sm" aria-label="Sync underlying from futures window"></select>
+        </div>
+        <div class="filter-pills" role="group" aria-label="Filter futures contracts">
+          <button type="button" class="pill-btn active" data-fut-filter="ALL">All</button>
+          <button type="button" class="pill-btn" data-fut-filter="SYNCED">Synced</button>
+          <button type="button" class="pill-btn" data-fut-filter="NFO">NFO</button>
+          <button type="button" class="pill-btn" data-fut-filter="MCX">MCX</button>
+        </div>
+      </div>
+
+      <div class="futures-list" id="futures-list"></div>
+    </section>
+
+    <!-- Right Sticky Window: Single Unified Order Ticket -->
+    <aside class="panel panel-ticket" aria-labelledby="ticket-heading">
+      <div class="panel-header panel-header-compact">
+        <h2 id="ticket-heading">Order Ticket</h2>
+        <span class="ticket-sync-tag" id="ticket-source-badge">UNIFIED</span>
+      </div>
+
+      <form id="order-ticket-form" class="ticket-body" autocomplete="off">
+        <div class="side-toggle" role="group" aria-label="Order side">
+          <button type="button" class="side-btn side-buy active" id="ticket-side-buy" data-side="BUY">BUY</button>
+          <button type="button" class="side-btn side-sell" id="ticket-side-sell" data-side="SELL">SELL</button>
+        </div>
+
+        <div class="contract-card" id="ticket-contract-card">
+          <div class="contract-top">
+            <span class="contract-symbol mono" id="ticket-tradingsymbol">NIFTY31DEC24850CE</span>
+            <span class="badge-seg" id="ticket-exchange">NFO</span>
+          </div>
+          <div class="contract-meta">
+            <span id="ticket-underlying-meta">NIFTY · OPT · 2026-12-31</span>
+            <span class="mono">LTP <strong id="ticket-ltp">--</strong></span>
+          </div>
+          <div class="contract-lot-row">
+            <span>Lot Size: <strong class="mono" id="ticket-lot-size">75</strong></span>
+            <button type="button" class="link-btn" id="btn-edit-active-lot">Edit mapping</button>
+          </div>
+        </div>
+
+        <div class="ticket-row-2">
+          <label class="field">
+            <span>Order Type</span>
+            <select id="ticket-order-type" class="ctrl-input">
+              <option value="MARKET">MARKET</option>
+              <option value="LIMIT">LIMIT</option>
+              <option value="SL">SL</option>
+              <option value="SL-M">SL-M</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Product</span>
+            <select id="ticket-product" class="ctrl-input">
+              <option value="MIS">MIS (Intraday)</option>
+              <option value="NRML">NRML (Carry)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="ticket-row-2">
+          <label class="field">
+            <span>Lots</span>
+            <div class="stepper">
+              <button type="button" class="step-btn" id="ticket-lots-dec" aria-label="Decrease lots">−</button>
+              <input type="number" id="ticket-lots" class="ctrl-input mono center" value="1" min="1" max="500" />
+              <button type="button" class="step-btn" id="ticket-lots-inc" aria-label="Increase lots">+</button>
+            </div>
+          </label>
+          <div class="field">
+            <span>Total Qty</span>
+            <div class="qty-readonly mono" id="ticket-total-qty">75</div>
+          </div>
+        </div>
+
+        <div class="ticket-row-2">
+          <label class="field">
+            <span>Price (₹)</span>
+            <input type="number" id="ticket-price" class="ctrl-input mono" step="0.05" min="0" placeholder="Market" disabled />
+          </label>
+          <label class="field">
+            <span>Trigger (₹)</span>
+            <input type="number" id="ticket-trigger" class="ctrl-input mono" step="0.05" min="0" placeholder="—" disabled />
+          </label>
+        </div>
+
+        <div class="ticket-summary">
+          <div class="sum-line">
+            <span>Est. Notional / Margin</span>
+            <span class="mono" id="ticket-est-margin">₹0.00</span>
+          </div>
+          <div class="sum-line">
+            <span>Available Margin</span>
+            <span class="mono" id="ticket-avail-margin">₹25,00,000.00</span>
+          </div>
+        </div>
+
+        <button type="submit" class="submit-order-btn is-buy" id="ticket-submit-btn">
+          BUY Paper Order
+        </button>
+
+        <p class="ticket-hint">Click any Option Chain CE/PE price or Futures contract to route directly here.</p>
+      </form>
+    </aside>
+  </main>
+
+  <!-- 5-Minute Paper Automation Cards -->
+  <section class="panel panel-automation" aria-labelledby="auto-heading">
+    <div class="panel-header">
+      <div class="panel-title-wrap">
+        <h2 id="auto-heading">5-Minute Paper Automation</h2>
+        <span class="auto-sub">Toggle <strong>Signal Only</strong> to log strategy alerts in SQLite without placing paper orders.</span>
+      </div>
+      <div class="auto-timer mono">
+        Next 5m bar close in <strong id="bar-countdown">05:00</strong>
+      </div>
+    </div>
+    <div class="auto-grid" id="automation-grid"></div>
+  </section>
+
+  <!-- Bottom Tabbed Blotter -->
+  <section class="panel panel-blotter" aria-label="Paper trading blotter">
+    <div class="blotter-tabs" role="tablist">
+      <button type="button" class="tab-btn active" role="tab" data-tab="positions" id="tab-positions">
+        Positions <span class="tab-count mono" id="count-positions">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="orders" id="tab-orders">
+        Orders <span class="tab-count mono" id="count-orders">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="signals" id="tab-signals">
+        Signals Log <span class="tab-count mono" id="count-signals">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="refs" id="tab-refs">
+        Session Close / Open Refs <span class="tab-count mono" id="count-refs">11</span>
+      </button>
+
+      <div class="blotter-summary mono" id="blotter-summary">
+        <span>Realized: <strong id="sum-realized">₹0.00</strong></span>
+        <span>Unrealized: <strong id="sum-unrealized">₹0.00</strong></span>
+        <span>Used: <strong id="sum-used">₹0.00</strong></span>
+      </div>
+    </div>
+
+    <div class="tab-pane active" id="pane-positions">
+      <div class="table-scroll blotter-scroll">
+        <table class="fin-table">
+          <thead>
+            <tr>
+              <th>Contract</th>
+              <th>Seg</th>
+              <th>Product</th>
+              <th class="num">Net Qty</th>
+              <th class="num">Lots</th>
+              <th class="num">Avg Price</th>
+              <th class="num">LTP</th>
+              <th class="num">Realized P&amp;L</th>
+              <th class="num">Unrealized P&amp;L</th>
+              <th class="num">Total P&amp;L</th>
+              <th class="center">Action</th>
+            </tr>
+          </thead>
+          <tbody id="positions-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-pane" id="pane-orders">
+      <div class="table-scroll blotter-scroll">
+        <table class="fin-table">
+          <thead>
+            <tr>
+              <th>Order ID</th>
+              <th>Time (IST)</th>
+              <th>Contract</th>
+              <th>Seg</th>
+              <th>Side</th>
+              <th>Type</th>
+              <th>Prod</th>
+              <th class="num">Lots</th>
+              <th class="num">Qty</th>
+              <th class="num">Price</th>
+              <th class="num">Avg Fill</th>
+              <th>Source</th>
+              <th>Status</th>
+              <th class="center">Action</th>
+            </tr>
+          </thead>
+          <tbody id="orders-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-pane" id="pane-signals">
+      <div class="table-scroll blotter-scroll">
+        <table class="fin-table">
+          <thead>
+            <tr>
+              <th>Time (IST)</th>
+              <th>Strategy</th>
+              <th>Symbol</th>
+              <th>Seg</th>
+              <th>Signal</th>
+              <th class="num">Trigger Price</th>
+              <th>Mode</th>
+              <th>Action Taken</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody id="signals-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-pane" id="pane-refs">
+      <div class="table-scroll blotter-scroll">
+        <table class="fin-table">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Seg Group</th>
+              <th>Session Date</th>
+              <th class="num">Prev Close</th>
+              <th class="num">Close Ref (C:)</th>
+              <th class="num">Session Open</th>
+              <th class="num">Open Δ (pts)</th>
+              <th class="num">Open Δ (%)</th>
+              <th>Status</th>
+              <th>Open Recorded</th>
+            </tr>
+          </thead>
+          <tbody id="refs-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Modal: Manual Lot-Size & Expiry Mapping -->
+  <div class="modal-backdrop hidden" id="mapping-modal" role="dialog" aria-modal="true" aria-labelledby="mapping-modal-title">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="mapping-modal-title">Manual Lot-Size &amp; Expiry Mapping</h3>
+          <p class="modal-desc">Overrides are persisted in SQLite and applied immediately to the Order Ticket, Option Chain, and Futures switcher.</p>
+        </div>
+        <button type="button" class="close-btn" data-close-modal="mapping-modal" aria-label="Close modal">×</button>
+      </div>
+      <div class="modal-body table-scroll">
+        <table class="fin-table mapping-table">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Seg</th>
+              <th>Lot Size</th>
+              <th>Strike Step</th>
+              <th>Option Expiries (comma-sep YYYY-MM-DD)</th>
+              <th>Futures Expiries (comma-sep YYYY-MM-DD)</th>
+              <th class="center">Save</th>
+            </tr>
+          </thead>
+          <tbody id="mapping-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Session Close / Open Reset Controls -->
+  <div class="modal-backdrop hidden" id="session-modal" role="dialog" aria-modal="true" aria-labelledby="session-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="session-modal-title">Daily Close / Open Reference Controls</h3>
+          <p class="modal-desc">Test per-segment EOD close capture and next-session opening gap calculation (persisted in SQLite across server restarts).</p>
+        </div>
+        <button type="button" class="close-btn" data-close-modal="session-modal" aria-label="Close modal">×</button>
+      </div>
+      <div class="modal-body session-modal-body">
+        <div class="session-control-row">
+          <label class="field">
+            <span>Target Segment Group</span>
+            <select id="session-group-select" class="ctrl-input">
+              <option value="ALL">ALL (NFO/BFO/IDX + MCX)</option>
+              <option value="NFO">NFO / BFO / INDIA VIX (Equity hours)</option>
+              <option value="MCX">MCX (GOLD, SILVER, CRUDEOIL)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Simulated Open Gap Bias (% optional)</span>
+            <input type="number" id="session-gap-bias" class="ctrl-input mono" step="0.1" min="-8" max="8" placeholder="Auto mix (-1.3% to +1.4%)" />
+          </label>
+        </div>
+
+        <div class="session-action-grid">
+          <div class="session-action-card">
+            <h4>1. Lock Today's Close (C:)</h4>
+            <p>Saves each symbol's current LTP as <code>today_close</code> and clears <code>Open Δ</code> to <strong>--</strong> while waiting for tomorrow's open tick.</p>
+            <button type="button" class="hdr-btn" id="btn-lock-close">Lock Close Ref (C:)</button>
+          </div>
+          <div class="session-action-card">
+            <h4>2. Reset Open Δ to --</h4>
+            <p>Clears the recorded opening tick for the selected segment without altering today's close reference price.</p>
+            <button type="button" class="hdr-btn" id="btn-reset-open">Clear Open (Show --)</button>
+          </div>
+          <div class="session-action-card">
+            <h4>3. Deliver Next-Session Open Tick</h4>
+            <p>Rolls the segment session date forward and records the opening tick, computing <code>Open Δ: +pts (+%)</code> in SQLite.</p>
+            <button type="button" class="submit-order-btn is-buy" id="btn-open-next">Trigger Opening Tick</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/js/format.js"></script>
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
